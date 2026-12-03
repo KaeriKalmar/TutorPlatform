@@ -308,7 +308,8 @@ function mergePublicConfig(c){
   var old=S.cfg||BRAND_BOOTSTRAP, next=Object.assign({},old,c||{});
   if(!String(next.brand||'').trim()||next.brand==='Learning Portal')next.brand=old.brand||BRAND_BOOTSTRAP.brand;
   if(!String(next.slogan||'').trim()||next.slogan==='Your premium learning portal.')next.slogan=old.slogan||BRAND_BOOTSTRAP.slogan;
-  if(!next.logo)next.logo=old.logo||BRAND_BOOTSTRAP.logo;
+  /* An explicitly returned empty logo means the tutor removed it. Do not restore the cached/old logo. */
+  if(!Object.prototype.hasOwnProperty.call(c||{},'logo'))next.logo=old.logo||BRAND_BOOTSTRAP.logo;
   S.cfg=next;
   try{LS.set('brand_cfg_v1',JSON.stringify({
     brand:next.brand,slogan:next.slogan,logo:next.logo,
@@ -563,7 +564,7 @@ function wBody(t){return esc(t).replace(/\n/g,'<br>')}
 function msgCards(){var l=((S.me&&S.me.messages)||[]).filter(function(m){return !LS.get('mg_'+m.id)});return l.map(function(m){return '<section class="card wcard"><div class="row sp"><h2 style="margin:0">'+esc(m.title||'Message from your tutor')+'</h2><span class="badge">From your tutor</span></div><p class="wtxt">'+wBody(m.body)+'</p><button class="btn sm" data-act="msgDone" data-id="'+esc(m.id)+'">Got it</button></section>'}).join('')}
 function msgNote(){var l=(S.me&&S.me.messages)||[];if(!l.length)return '';return '<div class="card"><b>Messages from your tutor</b>'+l.map(function(m){return '<div style="margin-top:12px">'+(m.title?'<b>'+esc(m.title)+'</b>':'')+'<p class="wtxt" style="margin:4px 0 0">'+wBody(m.body)+'</p></div>'}).join('')+'</div>'}
 /* ---- student navigation: one page at a time, same shell as the tutor side ---- */
-var SNAV=[['dashboard','home','Dashboard','Welcome and subscription overview'],['live','video','Live Classes','Scheduled and ongoing classes'],['access','check','My Access','Current subscription and access'],['plans','layers','Available Plans','Plans offered by the tutor'],['library','book','Learning Library','Documents and videos'],['settings','sliders','Account Settings','Student profile and preferences']];
+var SNAV=[['dashboard','home','Dashboard','Welcome and subscription overview'],['live','video','Live Classes','Scheduled and ongoing classes'],['access','check','My Access','Current subscription and access'],['plans','layers','Available Plans','Plans offered by the tutor'],['library','book','Learning Library','Documents and videos'],['payments','receipt','Payment history','Submitted payments and their status'],['settings','sliders','Account Settings','Student profile and preferences']];
 function liveLock(x){
   var m=S.me||{},a=S.access||{},wait=m.pending||m.status==='Pending_Verification';
   if(wait)return 'Your payment is awaiting verification. You can join once your tutor approves it.';
@@ -643,6 +644,20 @@ function loadLive(force){
   clearTimeout(S._lt);
   api('getLive').then(function(r){S.live=r.items||[];S._lAt=Date.now();S._liveErr=0;if(!S.role)return;paintLive();liveTick()}).catch(function(){S._liveErr=1;if(S.role){if(liveActive())paintLive();liveTick()}});
 }
+function loadStudentReceipts(){
+  var host=$('#studentPayments');if(!host)return;
+  host.innerHTML='<div class="card">'+sk(16,'45%')+sk(54)+sk(54)+'</div>';
+  api('getMyReceipts').then(function(r){
+    var rows=Array.isArray(r&&r.receipts)?r.receipts:[];
+    if(!$('#studentPayments'))return;
+    if(!rows.length){$('#studentPayments').innerHTML='<div class="card empty">No payment records are available yet. If you have submitted payment proof, it will appear here when the submission has been recorded.</div>';return}
+    $('#studentPayments').innerHTML=rows.map(function(t,i){
+      var st=String(t.status||'').toLowerCase(),label=st==='completed'?'Approved':(st==='pending_verification'?'Awaiting review':(st==='rejected'?'Rejected':(st?st.replace(/_/g,' '):'Submitted'))),cl=st==='completed'?'Active':(st==='rejected'?'Expired':'Pending_Verification');
+      return '<div class="card row" style="align-items:center;gap:12px;margin:10px 0"><div class="pthumb" id="spay'+i+'" '+(t.proofUrl?'data-act="viewProof" data-url="'+esc(t.proofUrl)+'"':'')+' style="width:54px;height:54px;flex:0 0 54px">'+ic('receipt',20)+'</div><div style="flex:1;min-width:0"><b>'+esc(t.plan||'Payment')+'</b><br><small class="mut">'+esc(fmt(t.date))+'</small><br><span class="badge '+cl+'">'+esc(label)+'</span></div><b class="acc">'+money(t.amount)+'</b></div>';
+    }).join('');
+    rows.slice(0,10).forEach(function(t,i){if(t.proofUrl)api('getProofImage',{url:t.proofUrl,thumb:true}).then(function(x){var e=$('#spay'+i);if(e){e.style.backgroundImage='url(data:'+x.mime+';base64,'+x.base64+')';e.innerHTML=''}}).catch(function(){});});
+  }).catch(function(e){var el=$('#studentPayments');if(el)el.innerHTML='<div class="card"><p role="alert">Could not load payment history: '+esc(e.message||'Please try again.')+'</p><button class="btn sm" data-act="paymentsRefresh">Try again</button></div>'});
+}
 function drawStudent(){
   var pg=S.sp||'dashboard',m=S.me||{},c=S.cfg||{},a=S.access||{active:[],expired:[],available:[]},on=(a.active||[]).length>0,wait=m.pending||m.status==='Pending_Verification';
   if(!SNAV.some(function(n){return n[0]===pg}))pg='dashboard';S.sp=pg;
@@ -674,6 +689,8 @@ function drawStudent(){
     body=pageHead('My access','Current subscription and access')+'<section class="card"><div class="row sp"><h2 style="margin:0">Active subscriptions</h2>'+badge+'</div>'+(activeCards||'<p class="mut">You do not currently have an active plan. Explore the available plans to unlock learning materials.</p>')+(on?'':'<button class="btn sm soft" style="margin-top:10px" data-act="sgo" data-p="plans">Browse available plans</button>')+'</section>'+waitCard+expiredSec;
   }else if(pg==='plans'){
     body=pageHead('Available plans','For your pathway and level')+'<section class="card">'+(planCards||'<p class="mut">'+(on?'You already have access to all currently available plans for your level.':'No additional plans are currently available. Please check with your tutor.')+'</p>')+(planCards?'<button class="btn full" style="margin-top:12px" data-act="toggleBuy">'+(S.cart.length?'Continue to payment · '+money(cartTotal()):'View payment details')+'</button>':'')+'</section>'+pay;
+  }else if(pg==='payments'){
+    body=pageHead('Payment history','Review approved payments and available proof')+'<div class="row" style="justify-content:flex-end;margin-bottom:10px"><button class="btn sm soft" data-act="paymentsRefresh">'+ic('refresh',14)+' Refresh</button></div><div id="studentPayments"><div class="card">'+sk(16,'45%')+sk(54)+sk(54)+'</div></div>';
   }else{
     body=settingsBody();
   }
@@ -681,6 +698,7 @@ function drawStudent(){
   render('<div class="shell"><aside class="side" id="side"><button type="button" class="ibtn side-hide" data-act="sideToggle" aria-label="Hide menu" title="Hide menu  ( [ )">'+ic('panel',18)+'</button><div class="side-brand">'+brand()+'<small class="mut" style="display:block;margin-top:6px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:.68rem">Student Portal</small></div><nav>'+SNAV.map(function(n){return '<button class="nv '+(pg===n[0]?'on':'')+'" data-act="sgo" data-p="'+n[0]+'" title="'+n[2]+'  ( G then '+SKEY[n[0]].toUpperCase()+' )"'+(pg===n[0]?' aria-current="page"':'')+'>'+ic(n[1])+'<span class="nt">'+n[2]+'<small>'+n[3]+'</small></span></button>'}).join('')+'</nav><div class="side-foot"><button class="nv pc-only" data-act="keys" title="Keyboard shortcuts  ( ? )">'+ic('keyb')+'<span>Shortcuts</span></button><button class="nv" data-act="theme">'+ic('sun')+'<span>Theme</span></button><button class="nv" data-act="logout">'+ic('out')+'<span>Sign out</span></button></div></aside><div class="scrim" data-act="menu"></div>'+
    '<main class="main"><header class="bar"><button class="ibtn menu-b" data-act="menu" aria-label="Menu">'+ic('menu')+'</button><button type="button" class="ibtn side-show" data-act="sideToggle" aria-label="Show menu" title="Show menu  ( [ )">'+ic('panel',18)+'</button><h1>'+title+'</h1></header><div class="page" id="spage"'+anim+'>'+body+foot()+'</div></main></div>');
   loadLive();
+  if(pg==='payments')loadStudentReceipts();
 }
 
 function settingsBody(){
@@ -926,7 +944,7 @@ FORMS.stuPw=function(d,f){return api('studentUpdateProfile',{current:d.current,p
 
 document.addEventListener('change',function(e){if(!e.target||e.target.id!=='avUp')return;var f=e.target.files[0];if(!f)return;var im=new Image(),u=URL.createObjectURL(f);im.onload=function(){var z=256,c=document.createElement('canvas'),x=c.getContext('2d'),s=Math.min(im.width,im.height),q=.85,d;c.width=c.height=z;x.fillStyle='#fff';x.fillRect(0,0,z,z);x.drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,z,z);URL.revokeObjectURL(u);d=c.toDataURL('image/jpeg',q);while(d.length*.75>140000&&q>.4){q-=.1;d=c.toDataURL('image/jpeg',q)}run(api('studentUploadAvatar',{data:d}).then(function(r){S.me=r.profile;toast('Photo updated');studentSettings()}))};im.onerror=function(){URL.revokeObjectURL(u);toast('Could not read that image.',1)};im.src=u});
 document.addEventListener('change',function(e){if(e.target&&e.target.id==='logoUp'){var f=e.target.files[0];if(!f)return;var im=new Image(),u=URL.createObjectURL(f);im.onload=function(){var k=Math.min(1,256/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);var d=c.toDataURL('image/png');if(d.length*.75>280000)d=c.toDataURL('image/jpeg',.82);
- run(api('adminUploadLogo',{data:d}).then(function(){toast('Logo updated');return api('getStudentCatalog',{},'')}).then(function(r){mergePublicConfig(r.config||{});return P_settings()}))};im.onerror=function(){toast('Could not read that image.',1)};im.src=u}});
+ run(api('adminUploadLogo',{data:d}).then(function(result){if(!result||result.saved!==true)throw new Error((result&&result.message)||'The server did not confirm that the logo was saved.');toast(result.message||'Logo saved successfully.');return api('getStudentCatalog',{},'').then(function(r){mergePublicConfig(r.config||{});return P_settings()}).catch(function(err){toast('Logo was saved successfully, but the branding preview could not refresh: '+err.message,'warning',1);return P_settings().catch(function(){})})}).catch(function(err){toast(err.message||'Logo upload failed.',1)}))};im.onerror=function(){URL.revokeObjectURL(u);toast('Could not read that image.',1)};im.src=u}});
 /* ---------- device batch uploader: one card per file, atomic per card ---------- */
 function goLabel(){var n=S.path==='drive'?(S.picked||[]).length:(S.dev||[]).length,go=$('#addgo');if(go)go.textContent=n>1?'Add '+n+' to library':'Add to library'}
 function devAdd(inp){var k=($('#addf')||{dataset:{}}).dataset.k,isV=k==='videos',fl=[].slice.call(inp.files||[]),add=0,skip=[];S.dev=S.dev||[];
@@ -1052,6 +1070,7 @@ var ACT={
   go:function(d){go(d.p)},jump:function(d){var el=document.getElementById(d.id);if(el)el.scrollIntoView({behavior:'smooth',block:'start'})},copy:function(d){return navigator.clipboard.writeText(d.v).then(function(){toast('Copied')}).catch(function(){toast('Could not copy',1)})},
   /* student */
   sgo:function(d){if(!d.p)return;S.sp=d.p;S._fresh=1;drawStudent();if(d.p==='library')drawLib()},
+  paymentsRefresh:function(){loadStudentReceipts()},
   stuSettings:function(){studentSettings()},
   rmAvatar:function(){return ask({title:'Remove photo',msg:'Your profile picture will be deleted.',ok:'Remove',danger:true}).then(function(r){if(!r)return;return run(api('studentRemoveAvatar').then(function(x){S.me=x.profile;toast('Photo removed');studentSettings()}))})},
   backStu:function(){studentView()},
@@ -1063,7 +1082,7 @@ var ACT={
     viewItem(x,S.sl.kind)},
   proof:function(){var f=$('#pf').files[0],tx=$('#txId').value.trim();if(!S.cart.length)return toast('Select a plan first.',1);if(tx.length<4)return toast('Enter the transaction reference.',1);if(!f)return toast('Choose your payment screenshot.',1);
     return run(shrink(f).then(function(u){return api('submitProof',{cart:JSON.stringify(S.cart.map(function(c){return{g:c.g,p:c.p}})),txId:tx,data:u,mime:'image/jpeg'})}).then(function(){toast('Receipt sent. Your tutor will review it.');S.cart=[];S._showBuy=false;S.sp='access';S._fresh=1;studentView()}))},
-  receipts:function(){openSO('Payment history',sk(70)+sk(70));return run(api('getMyReceipts').then(function(r){$('#so-b').innerHTML=r.receipts.length?r.receipts.map(function(t,i){return '<div class="card row" style="flex-wrap:nowrap"><div class="pthumb" id="rx'+i+'" data-act="viewProof" data-url="'+esc(t.proofUrl)+'" style="width:56px;height:56px">'+ic('receipt',20)+'</div><div style="flex:1"><b>'+esc(t.plan)+'</b><br><small>'+fmt(t.date)+'</small></div><b class="acc">'+money(t.amount)+'</b></div>'}).join(''):'<div class="empty">No payments yet.</div>';
+  receipts:function(){openSO('Payment history',sk(70)+sk(70));return run(api('getMyReceipts').then(function(r){$('#so-b').innerHTML=r.receipts.length?r.receipts.map(function(t,i){return '<div class="card row" style="flex-wrap:nowrap"><div class="pthumb" id="rx'+i+'" data-act="viewProof" data-url="'+esc(t.proofUrl)+'" style="width:56px;height:56px">'+ic('receipt',20)+'</div><div style="flex:1"><b>'+esc(t.plan)+'</b><br><small>'+fmt(t.date)+'</small><br><span class="badge Active">'+esc(t.status==='Completed'?'Approved':(t.status||'Recorded'))+'</span></div><b class="acc">'+money(t.amount)+'</b></div>'}).join(''):'<div class="empty">No payments yet.</div>';
     r.receipts.slice(0,10).forEach(function(t,i){if(t.proofUrl)api('getProofImage',{url:t.proofUrl,thumb:true}).then(function(x){var e=$('#rx'+i);if(e){e.style.backgroundImage='url(data:'+x.mime+';base64,'+x.base64+')';e.innerHTML=''}}).catch(function(){})})}))},
   viewProof:function(d){if(!d.url)return;openSO('Payment proof',sk(280));return run(api('getProofImage',{url:d.url}).then(function(r){$('#so-b').innerHTML='<img alt="Payment proof" style="width:100%;border-radius:14px" src="data:'+r.mime+';base64,'+r.base64+'">'}))},
   /* payments */
@@ -1102,7 +1121,11 @@ var ACT={
   struct:function(d,el){S.fs=d.v;document.querySelectorAll('.plbl').forEach(function(n){n.textContent=planLabel(d.v)});$('#'+d.t+'s').value=d.v;[].forEach.call(el.parentNode.children,function(b){b.classList.toggle('on',b===el)});var pt=$('#ptype');if(pt&&d.t==='pgt'){var pv=pt.value;pt.innerHTML=ptypeOpts(d.v);pt.value=pv}fillTerm(effv(d.g),d.t);syncCards();updateHints()},
   pvPick:function(d){var p=S.picked.filter(function(x){return x.id===d.id})[0];if(!p)return;if(PK.kind!=='videos'){return pdfPreview(function(){return api('adminPeekFile',{kind:'docs',fileId:p.id}).then(function(r){return thBytes(r.base64)})}).catch(function(e){toast(e.message,1)})}
    return api('adminPeekFile',{kind:'videos',fileId:p.id}).then(function(r){pvModal('<video controls playsinline autoplay style="width:100%;border-radius:12px;background:#000" src="'+URL.createObjectURL(new Blob([thBytes(r.base64)],{type:r.mimeType||'video/mp4'}))+'"></video><p class="mut" style="margin:8px 0 0">Short preview of the first few seconds.</p>')}).catch(function(e){toast(e.message,1)})},
-  rmLogo:function(){return run(api('adminRemoveLogo').then(function(){return api('getStudentCatalog',{},'')}).then(function(r){mergePublicConfig(r.config||{});return P_settings()}))}
+  rmLogo:function(d,el){return ask({title:'Remove academy logo?',msg:'Are you sure you want to remove your academy logo? It will disappear from the portal. If its original Google Drive file is accessible, it will be moved to Drive trash. This does not permanently delete the file.',ok:'Remove logo',danger:true}).then(function(choice){if(!choice)return;var p=api('adminRemoveLogo').then(function(result){if(!result||result.removed!==true)throw new Error((result&&result.message)||'The server did not confirm logo removal. No success message has been shown.');
+    if(S.cfg)S.cfg.logo='';try{var bc=JSON.parse(LS.get('brand_cfg_v1')||'{}');bc.logo='';LS.set('brand_cfg_v1',JSON.stringify(bc))}catch(e){}
+    var msg=result.message||'Logo removed from the portal.';if(result.fileTrashed===true)msg='Logo removed from the portal and its Drive file moved to trash.';else if(result.fileStatus==='trash_failed')msg='Logo removed from the portal, but its Drive file could not be moved to trash. Check Drive permissions and remove that file manually.';
+    return api('getStudentCatalog',{},'').then(function(r){var cfg=Object.assign({},r.config||{},{logo:''});mergePublicConfig(cfg);if(S.cfg)S.cfg.logo='';toast(msg);return P_settings().catch(function(e){toast('Logo removal succeeded'+(result.fileTrashed===true?' and the Drive file was moved to trash':'')+', but the settings page could not refresh: '+e.message,'warning',1)})}).catch(function(e){toast(msg+' The removal succeeded, but the branding preview could not refresh. Reload settings to verify it.','warning',1);return P_settings().catch(function(){})});
+  }).catch(function(e){toast(e.message||'Logo removal failed.',1)});return el?busy(el,p):run(p)})}
 };
 ACT.liveDel=function(d,el){var x=(S.liveAdm||[]).filter(function(y){return y.id===d.i})[0];
   ask({title:'Delete this live class?',msg:(x?'\u201c'+x.title+'\u201d will be removed for you and your students. ':'')+'This cannot be undone.'+(x&&x.eventId?' Its event is also removed from your Google Calendar.':''),ok:'Delete',danger:true}).then(function(r){if(!r)return;
@@ -1290,7 +1313,7 @@ ACT.slCareer=function(d){S.sl.career=d.v;drawLib()};
 /* ---------- PC comfort (v11.12.1): hide/show the menu, keyboard shortcuts, command palette (Ctrl/Cmd+K), shortcuts help (?) ---------- */
 IC.panel='M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M9 3v18';
 IC.keyb='M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z M6 10h.01 M10 10h.01 M14 10h.01 M18 10h.01 M7 14h10';
-var KEYN={overview:'o',students:'s',docs:'d',videos:'v',pathways:'p',live:'l',settings:'t'},SKEY={dashboard:'h',live:'c',access:'a',plans:'p',library:'l',settings:'s'};
+var KEYN={overview:'o',students:'s',docs:'d',videos:'v',pathways:'p',live:'l',settings:'t'},SKEY={dashboard:'h',live:'c',access:'a',plans:'p',library:'l',payments:'r',settings:'s'};
 function sideApply(){document.documentElement.classList.toggle('side-off',LS.get('side_off')==='1')}
 ACT.sideToggle=function(){LS.set('side_off',LS.get('side_off')==='1'?'0':'1');sideApply()};
 ACT.keys=function(){kbHelp()};
