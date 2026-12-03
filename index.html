@@ -393,6 +393,18 @@ function run(p){return p.catch(function(e){toast(e.message,1)})}
 var BUSYQ=[];function releaseBusy(){BUSYQ.slice().forEach(function(f){f(1)})}
 function busyLabel(el){if(el.dataset.busy)return el.dataset.busy;var t=(el.textContent||'').trim().toLowerCase(),m=[[/log ?in|sign ?in/,'Signing in…'],[/upload/,'Uploading…'],[/\badd\b|create|register|sign ?up/,'Adding…'],[/submit|send|receipt/,'Submitting…'],[/verif|confirm/,'Verifying…'],[/save|update|apply/,'Saving…'],[/preview|open|view/,'Loading preview…'],[/delet|remove/,'Deleting…'],[/refresh|reload/,'Refreshing…'],[/approve/,'Approving…'],[/reject|declin/,'Rejecting…']];for(var i=0;i<m.length;i++)if(m[i][0].test(t))return m[i][1];return 'Processing…'}
 function busy(el,p,after){if(!el||el.classList.contains('is-busy'))return p;var lb=busyLabel(el),h=el.innerHTML;el.classList.add('is-busy');el.disabled=true;el.setAttribute('aria-busy','true');el.innerHTML='<span class="bspin"></span><span>'+lb+'</span>';var done=0,d=function(ok){if(done)return;done=1;BUSYQ=BUSYQ.filter(function(x){return x!==d});el.classList.remove('is-busy');el.disabled=false;el.removeAttribute('aria-busy');if(el.isConnected)el.innerHTML=h;if(after)after(ok)};BUSYQ.push(d);p.then(function(){d(1)},function(){d(0)});return p}
+/* act(): one lifecycle for data-changing actions. Busy label on the clicked button -> request -> explicit result -> refresh ONLY the affected section -> accurate message.
+   Request failed = error toast. Request OK but refresh failed = "saved, screen not refreshed" warning. Network/timeout = "result not confirmed", then the current state is reloaded. */
+function act(el,op,okMsg,refresh){
+  var msg=function(r){return typeof okMsg==='function'?okMsg(r):okMsg};
+  var p=Promise.resolve().then(op).then(function(res){
+    var r;try{r=refresh?refresh(res):null}catch(e){r=Promise.reject(e)}
+    return Promise.resolve(r).then(function(){toast(msg(res))},function(e){toast(msg(res)+' It was saved, but this screen could not refresh ('+(e&&e.message||'error')+'). Use Refresh to update it.','warning',1)});
+  },function(e){
+    if(e&&(e.net||/Server busy/i.test(e.message||''))){toast('The result could not be confirmed ('+e.message+'). Reloading the current state so you can check before retrying.','warning',1);return Promise.resolve(refresh?refresh():null).catch(function(){})}
+    toast((e&&e.message)||'Action failed.',1)});
+  return el&&el.isConnected?busy(el,p):p;
+}
 function logout(expired){try{caches.delete('kt1')}catch(e){}try{indexedDB.deleteDatabase('tutor_offline')}catch(e){}TH.c={};TH.n={};LS.del('tt');LS.del('st');S.role='';S.me=null;S.cart=[];S.sp='dashboard';S.live=null;S._lAt=0;clearTimeout(S._lt);closeSO();if(expired===true)toast('Session ended. Please log in again.',1);landing()}
 function sk(h,w){return '<div class="sk" style="height:'+h+'px'+(w?';width:'+w:'')+'"></div>'}
 function skRows(n){return Array(n+1).join('<div class="sk-row"><div class="sk" style="width:62px;height:44px"></div><div style="flex:1"><div class="sk" style="height:12px;width:60%"></div><div class="sk" style="height:10px;width:35%;margin-top:8px"></div></div><div class="sk" style="width:78px;height:34px"></div></div>')}
@@ -1059,7 +1071,7 @@ var ACT={
   forgot:function(d){resetView(d.k)},
   fgResend:function(d){return run(api(d.k==='tutor'?'tutorForgotPassword':'studentForgotPassword',{email:d.e},'').then(function(){toast('A new code was sent if the account exists')}))},
   msgDone:function(d){LS.set('mg_'+d.id,'1');drawStudent();drawLib()},
-  msgDel:function(d){return ask({title:'Delete this message?',msg:'Students will stop seeing it straight away.',ok:'Delete'}).then(function(r){if(!r)return;return run(api('adminDeleteMessage',{id:d.id}).then(function(){toast('Message deleted');return P_settings()}))})},
+  msgDel:function(d,el){return ask({title:'Delete this message?',msg:'Students will stop seeing it straight away.',ok:'Delete'}).then(function(r){if(!r)return;return act(el,function(){return api('adminDeleteMessage',{id:d.id})},'Message deleted.',function(){return P_settings()})})},
   pickLoc:function(){pickLoc()},lpType:function(d,el){if(LP.eng!=='g'||!LP.map)return;LP.map.setMapTypeId(d.t);Array.prototype.forEach.call(document.querySelectorAll('#lpmt .btn'),function(x){x.classList.toggle('on',x===el)})},lpClose:function(){lpClose()},lpMe:function(){lpMe(true)},lpUse:function(){lpUse()},
   buildThumbs:function(){toast('Building covers… this can take a minute','info');return run(api('adminBuildThumbs').then(function(x){TH.c={};TH.n={};toast(x.made+' cover'+(x.made===1?'':'s')+' built'+(x.failed?', '+x.failed+' not ready in Drive yet':'')+(x.left?'. Tap again to finish the rest.':'.'))}))},
   orgStorage:function(){return ask({title:'Organise your Drive?',msg:'Videos, PDFs, photos and payment proofs owned by this account are moved into one private master folder. Nothing is deleted.',ok:'Organise'}).then(function(r){if(!r)return;toast('Organising… this can take a minute','info');return run(api('adminOrganizeStorage').then(function(x){toast(x.moved+' moved, '+x.already+' already in place'+(x.skipped?', '+x.skipped+' left alone (owned by someone else)':'')+(x.unreachable?', '+x.unreachable+' not found':'')+(x.more?'. Tap again to finish the rest.':'.'));return P_settings()}))})},
@@ -1086,8 +1098,8 @@ var ACT={
     r.receipts.slice(0,10).forEach(function(t,i){if(t.proofUrl)api('getProofImage',{url:t.proofUrl,thumb:true}).then(function(x){var e=$('#rx'+i);if(e){e.style.backgroundImage='url(data:'+x.mime+';base64,'+x.base64+')';e.innerHTML=''}}).catch(function(){})})}))},
   viewProof:function(d){if(!d.url)return;openSO('Payment proof',sk(280));return run(api('getProofImage',{url:d.url}).then(function(r){$('#so-b').innerHTML='<img alt="Payment proof" style="width:100%;border-radius:14px" src="data:'+r.mime+';base64,'+r.base64+'">'}))},
   /* payments */
-  approve:function(d){return ask({title:'Approve payment',msg:'Grant access to '+d.e+'?',ok:'Approve'}).then(function(r){if(r)return run(api('adminApprovePayment',{email:d.e}).then(function(){toast('Approved');return P_overview()}))})},
-  reject:function(d){return ask({title:'Reject payment',msg:'Reason shown to the student:',input:'Payment not received',ok:'Reject',danger:true}).then(function(r){if(r&&r.v)return run(api('adminRejectPayment',{email:d.e,reason:r.v}).then(function(){toast('Rejected');return P_overview()}))})},
+  approve:function(d,el){return ask({title:'Approve payment',msg:'Grant access to '+d.e+'?',ok:'Approve'}).then(function(r){if(r)return act(el,function(){return api('adminApprovePayment',{email:d.e})},'Payment approved. Access granted to '+d.e+'.',function(){return P_overview()})})},
+  reject:function(d,el){return ask({title:'Reject payment',msg:'Reason shown to the student:',input:'Payment not received',ok:'Reject',danger:true}).then(function(r){if(r&&r.v)return act(el,function(){return api('adminRejectPayment',{email:d.e,reason:r.v})},'Payment rejected. The student will see your reason.',function(){return P_overview()})})},
   clearAct:function(){return ask({title:'Clear activity log',msg:'This permanently deletes all logged activity.',ok:'Clear',danger:true}).then(function(r){if(r)return run(api('adminClearActivity').then(function(){toast('Cleared');return P_overview()}))})},
   /* students */
   stSeg:function(d){S.sf.st=d.v;$$('#sseg button').forEach(function(b){b.classList.toggle('on',b.dataset.v===d.v)});stuList()},manageStu:function(d){manageStu(d.e)},stCard:function(d){openSO(stLabel(d.v),sk(90)+sk(90));return run(api('adminGetStudents').then(function(r){S.stu=r.students;stCards(d.v)}))},
@@ -1106,7 +1118,7 @@ var ACT={
         S.lib[k]=S.lib[k].filter(function(i){return all?i.fileId!==x.fileId:i.id!==d.id});
         toast(all?'Deleted '+(res.removed||n)+(res.removed===1?' place':' places')+(res.trashed?' and moved the file to the Drive trash':'')+'.':'Removed this place'+(res.remaining?'. File kept in '+res.remaining+' other '+(res.remaining===1?'place':'places')+'.':'. File kept in Drive.'));
         closeSO();libPage(k)}))})},
-  delplan:function(d){return ask({title:'Remove plan',msg:'Students who already bought it keep their access.',ok:'Remove',danger:true}).then(function(r){if(r)return run(api('adminDeletePlan',{group:d.g,plan:d.p}).then(function(){toast('Removed');return P_settings()}))})},
+  delplan:function(d,el){return ask({title:'Remove plan',msg:'Students who already bought it keep their access.',ok:'Remove',danger:true}).then(function(r){if(r)return act(el,function(){return api('adminDeletePlan',{group:d.g,plan:d.p})},'Plan removed. Students who already bought it keep access.',function(){return P_settings()})})},
   pal:function(d){palSet(d.id)},pickDrive:function(d){pkOpen(d.k)},pkClose:pkClose,
   pkTab:function(d){PK.tab=d.v;PK.stack=[];PK.q='';var q=$('#pkq');if(q)q.value='';$$('#pktabs button').forEach(function(b){b.classList.toggle('on',b.dataset.v===d.v)});pkLoad()},
   pkCrumb:function(d){PK.stack=PK.stack.slice(0,Number(d.i)+1);pkLoad()},
